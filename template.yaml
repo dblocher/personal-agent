@@ -1,0 +1,384 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Personal Assistant Agent with Strands + MCP
+
+Parameters:
+  OpenWeatherAPIKey:
+    Type: String
+    NoEcho: true
+    Description: OpenWeather API Key (optional for Phase 1)
+    Default: "placeholder"
+
+  BedrockModelId:
+    Type: String
+    Description: Bedrock foundation model ID
+    Default: "us.amazon.nova-premier-v1:0"
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 300
+    MemorySize: 512
+    Environment:
+      Variables:
+        LOG_LEVEL: INFO
+
+Resources:
+  # --- DynamoDB Tables ---
+
+  CalendarEventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-calendar-events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: event_id
+          AttributeType: S
+        - AttributeName: start_time
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: event_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: user_id-start_time-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: start_time
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  TodoItemsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-todo-items
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: task_id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: due_date
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: task_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: user_id-status-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: status
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: user_id-due_date-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: due_date
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  WeatherCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-weather-cache
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: location_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: location_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  MCPSessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-mcp-sessions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # --- Secrets Manager ---
+
+  OpenWeatherSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ${AWS::StackName}/openweather-api-key
+      Description: OpenWeather API Key for weather data
+      SecretString: !Ref OpenWeatherAPIKey
+
+  # --- AWS AppConfig ---
+
+  AppConfigApplication:
+    Type: AWS::AppConfig::Application
+    Properties:
+      Name: !Sub ${AWS::StackName}-config
+      Description: Configuration for Personal Assistant Agent
+
+  AppConfigEnvironment:
+    Type: AWS::AppConfig::Environment
+    Properties:
+      ApplicationId: !Ref AppConfigApplication
+      Name: prod
+      Description: Production environment
+
+  BedrockModelConfigProfile:
+    Type: AWS::AppConfig::ConfigurationProfile
+    Properties:
+      ApplicationId: !Ref AppConfigApplication
+      Name: bedrock-model-id
+      Description: Bedrock foundation model ID configuration
+      LocationUri: hosted
+      Type: AWS.Freeform
+
+  BedrockModelConfigVersion:
+    Type: AWS::AppConfig::HostedConfigurationVersion
+    Properties:
+      ApplicationId: !Ref AppConfigApplication
+      ConfigurationProfileId: !Ref BedrockModelConfigProfile
+      Content: !Ref BedrockModelId
+      ContentType: text/plain
+
+  BedrockModelDeployment:
+    Type: AWS::AppConfig::Deployment
+    Properties:
+      ApplicationId: !Ref AppConfigApplication
+      EnvironmentId: !Ref AppConfigEnvironment
+      ConfigurationProfileId: !Ref BedrockModelConfigProfile
+      ConfigurationVersion: !Ref BedrockModelConfigVersion
+      DeploymentStrategyId: AppConfig.AllAtOnce
+      Description: Deploy Bedrock model ID configuration
+
+  # --- Lambda Functions ---
+
+  CalendarFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-calendar
+      CodeUri: mcp-servers/calendar/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          CALENDAR_TABLE_NAME: !Ref CalendarEventsTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CalendarEventsTable
+
+  TodoFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-todo
+      CodeUri: mcp-servers/todo/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          TODO_TABLE_NAME: !Ref TodoItemsTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TodoItemsTable
+
+  WeatherFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-weather
+      CodeUri: mcp-servers/weather/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          WEATHER_CACHE_TABLE_NAME: !Ref WeatherCacheTable
+          OPENWEATHER_SECRET_NAME: !Ref OpenWeatherSecret
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WeatherCacheTable
+        - Statement:
+            - Sid: ReadOpenWeatherSecret
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Ref OpenWeatherSecret
+
+  StrandsAgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-strands-agent
+      CodeUri: agent/
+      Handler: handler.lambda_handler
+      Timeout: 300
+      MemorySize: 1024
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REGION: !Ref AWS::Region
+          CALENDAR_FUNCTION_NAME: !Ref CalendarFunction
+          TODO_FUNCTION_NAME: !Ref TodoFunction
+          WEATHER_FUNCTION_NAME: !Ref WeatherFunction
+          APPCONFIG_APPLICATION: !Ref AppConfigApplication
+          APPCONFIG_ENVIRONMENT: !Ref AppConfigEnvironment
+      Policies:
+        - Statement:
+            - Sid: BedrockInvokeModel
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub arn:aws:bedrock:*::foundation-model/amazon.*
+                - !Sub arn:aws:bedrock:*::foundation-model/anthropic.*
+                - !Sub arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*
+            - Sid: InvokeCalendarFunction
+              Effect: Allow
+              Action:
+                - lambda:InvokeFunction
+              Resource: !GetAtt CalendarFunction.Arn
+            - Sid: InvokeTodoFunction
+              Effect: Allow
+              Action:
+                - lambda:InvokeFunction
+              Resource: !GetAtt TodoFunction.Arn
+            - Sid: InvokeWeatherFunction
+              Effect: Allow
+              Action:
+                - lambda:InvokeFunction
+              Resource: !GetAtt WeatherFunction.Arn
+            - Sid: AppConfigGetConfiguration
+              Effect: Allow
+              Action:
+                - appconfig:StartConfigurationSession
+                - appconfig:GetLatestConfiguration
+              Resource:
+                - !Sub arn:aws:appconfig:${AWS::Region}:${AWS::AccountId}:application/${AppConfigApplication}
+                - !Sub arn:aws:appconfig:${AWS::Region}:${AWS::AccountId}:application/${AppConfigApplication}/environment/${AppConfigEnvironment}
+                - !Sub arn:aws:appconfig:${AWS::Region}:${AWS::AccountId}:application/${AppConfigApplication}/configurationprofile/${BedrockModelConfigProfile}
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /chat
+            Method: POST
+            RestApiId: !Ref AgentApi
+
+  # --- API Gateway ---
+
+  AgentApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth:
+        DefaultAuthorizer: AWS_IAM
+      Cors:
+        AllowMethods: "'POST, OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+
+Outputs:
+  AgentEndpoint:
+    Description: Agent API endpoint
+    Value: !Sub https://${AgentApi}.execute-api.${AWS::Region}.amazonaws.com/prod/chat
+    Export:
+      Name: !Sub ${AWS::StackName}-AgentEndpoint
+
+  CalendarEventsTableName:
+    Description: Calendar Events DynamoDB Table
+    Value: !Ref CalendarEventsTable
+    Export:
+      Name: !Sub ${AWS::StackName}-CalendarEventsTable
+
+  TodoItemsTableName:
+    Description: Todo Items DynamoDB Table
+    Value: !Ref TodoItemsTable
+    Export:
+      Name: !Sub ${AWS::StackName}-TodoItemsTable
+
+  WeatherCacheTableName:
+    Description: Weather Cache DynamoDB Table
+    Value: !Ref WeatherCacheTable
+    Export:
+      Name: !Sub ${AWS::StackName}-WeatherCacheTable
+
+  MCPSessionsTableName:
+    Description: MCP Sessions DynamoDB Table
+    Value: !Ref MCPSessionsTable
+    Export:
+      Name: !Sub ${AWS::StackName}-MCPSessionsTable
+
+  StrandsAgentFunctionArn:
+    Description: Strands Agent Lambda Function ARN
+    Value: !GetAtt StrandsAgentFunction.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-StrandsAgentFunctionArn
+
+  CalendarFunctionArn:
+    Description: Calendar Lambda Function ARN
+    Value: !GetAtt CalendarFunction.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-CalendarFunctionArn
+
+  TodoFunctionArn:
+    Description: Todo Lambda Function ARN
+    Value: !GetAtt TodoFunction.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-TodoFunctionArn
+
+  WeatherFunctionArn:
+    Description: Weather Lambda Function ARN
+    Value: !GetAtt WeatherFunction.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-WeatherFunctionArn
+
+  OpenWeatherSecretArn:
+    Description: OpenWeather API Key Secret ARN
+    Value: !Ref OpenWeatherSecret
+    Export:
+      Name: !Sub ${AWS::StackName}-OpenWeatherSecretArn
+
+  AppConfigApplicationId:
+    Description: AppConfig Application ID
+    Value: !Ref AppConfigApplication
+    Export:
+      Name: !Sub ${AWS::StackName}-AppConfigApplicationId
+
+  AppConfigEnvironmentId:
+    Description: AppConfig Environment ID
+    Value: !Ref AppConfigEnvironment
+    Export:
+      Name: !Sub ${AWS::StackName}-AppConfigEnvironmentId
+
+  BedrockModelConfigProfileId:
+    Description: AppConfig Configuration Profile ID for Bedrock Model
+    Value: !Ref BedrockModelConfigProfile
+    Export:
+      Name: !Sub ${AWS::StackName}-BedrockModelConfigProfileId
