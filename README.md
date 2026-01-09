@@ -8,6 +8,7 @@ An AWS Bedrock Strands-based personal assistant agent with calendar, todo, and w
 - **Todo List**: Manage tasks with priorities, due dates, tags, and status tracking
 - **Weather Intelligence**: Get current weather, forecasts, and smart recommendations for outdoor activities and clothing
 - **AppConfig Integration**: Update Bedrock model version without redeployment
+- **Content Moderation**: Bedrock Guardrails for filtering toxic content and custom word blocking
 
 ## Architecture
 
@@ -236,6 +237,7 @@ Estimated monthly costs for moderate usage (500 interactions/month):
 ## Documentation
 
 - **[docs/APPCONFIG.md](docs/APPCONFIG.md)** - AppConfig integration and model updates
+- **[docs/GUARDRAILS.md](docs/GUARDRAILS.md)** - Bedrock Guardrails configuration and testing
 - **[DEPLOYMENT.md](DEPLOYMENT.md)** - Detailed deployment guide
 - **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** - Architecture and design decisions
 

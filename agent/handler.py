@@ -40,15 +40,26 @@ def get_agent():
         # Retrieve model ID from AppConfig (with fallback to env var)
         model_id = get_bedrock_model_id()
         region = os.environ.get('BEDROCK_REGION', 'us-east-1')
+        guardrail_id = os.environ.get('BEDROCK_GUARDRAIL_ID')
+        guardrail_version = os.environ.get('BEDROCK_GUARDRAIL_VERSION')
         system_prompt = load_system_prompt()
 
         logger.info(f"Initializing Strands agent with model {model_id}")
+        if guardrail_id:
+            logger.info(f"Using Bedrock Guardrail {guardrail_id} version {guardrail_version}")
+
+        # Configure BedrockModel with guardrail parameters
+        model_params = {
+            'model_id': model_id,
+            'region_name': region
+        }
+
+        if guardrail_id and guardrail_version:
+            model_params['guardrail_id'] = guardrail_id
+            model_params['guardrail_version'] = guardrail_version
 
         agent = Agent(
-            model=BedrockModel(
-                model_id=model_id,
-                region_name=region
-            ),
+            model=BedrockModel(**model_params),
             tools=CALENDAR_TOOLS + TODO_TOOLS + WEATHER_TOOLS,
             system_prompt=system_prompt
         )

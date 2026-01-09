@@ -14,6 +14,11 @@ Parameters:
     Description: Bedrock foundation model ID
     Default: "us.amazon.nova-premier-v1:0"
 
+  BedrockGuardrailName:
+    Type: String
+    Description: Static name for Bedrock Guardrail (used in SCP enforcement)
+    Default: "personal-agent-guardrail"
+
 Globals:
   Function:
     Runtime: python3.12
@@ -183,6 +188,44 @@ Resources:
       DeploymentStrategyId: AppConfig.AllAtOnce
       Description: Deploy Bedrock model ID configuration
 
+  # --- Bedrock Guardrail ---
+
+  BedrockGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: !Ref BedrockGuardrailName
+      Description: Modest guardrail to block toxic requests and test word filtering
+      BlockedInputMessaging: "Sorry, I can't process that request as it contains inappropriate content."
+      BlockedOutputsMessaging: "I apologize, but I cannot provide that response as it may contain inappropriate content."
+      ContentPolicyConfig:
+        FiltersConfig:
+          - Type: HATE
+            InputStrength: MEDIUM
+            OutputStrength: MEDIUM
+          - Type: INSULTS
+            InputStrength: MEDIUM
+            OutputStrength: MEDIUM
+          - Type: SEXUAL
+            InputStrength: MEDIUM
+            OutputStrength: MEDIUM
+          - Type: VIOLENCE
+            InputStrength: MEDIUM
+            OutputStrength: MEDIUM
+          - Type: MISCONDUCT
+            InputStrength: MEDIUM
+            OutputStrength: MEDIUM
+      WordPolicyConfig:
+        WordsConfig:
+          - Text: database
+        ManagedWordListsConfig:
+          - Type: PROFANITY
+
+  BedrockGuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties:
+      GuardrailIdentifier: !GetAtt BedrockGuardrail.GuardrailId
+      Description: Version 1 of the guardrail
+
   # --- Lambda Functions ---
 
   CalendarFunction:
@@ -243,6 +286,8 @@ Resources:
         Variables:
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           BEDROCK_REGION: !Ref AWS::Region
+          BEDROCK_GUARDRAIL_ID: !GetAtt BedrockGuardrail.GuardrailId
+          BEDROCK_GUARDRAIL_VERSION: !GetAtt BedrockGuardrailVersion.Version
           CALENDAR_FUNCTION_NAME: !Ref CalendarFunction
           TODO_FUNCTION_NAME: !Ref TodoFunction
           WEATHER_FUNCTION_NAME: !Ref WeatherFunction
@@ -259,6 +304,11 @@ Resources:
                 - !Sub arn:aws:bedrock:*::foundation-model/amazon.*
                 - !Sub arn:aws:bedrock:*::foundation-model/anthropic.*
                 - !Sub arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*
+            - Sid: BedrockApplyGuardrail
+              Effect: Allow
+              Action:
+                - bedrock:ApplyGuardrail
+              Resource: !GetAtt BedrockGuardrail.GuardrailArn
             - Sid: InvokeCalendarFunction
               Effect: Allow
               Action:
@@ -382,3 +432,15 @@ Outputs:
     Value: !Ref BedrockModelConfigProfile
     Export:
       Name: !Sub ${AWS::StackName}-BedrockModelConfigProfileId
+
+  BedrockGuardrailId:
+    Description: Bedrock Guardrail ID
+    Value: !GetAtt BedrockGuardrail.GuardrailId
+    Export:
+      Name: !Sub ${AWS::StackName}-BedrockGuardrailId
+
+  BedrockGuardrailVersion:
+    Description: Bedrock Guardrail Version
+    Value: !GetAtt BedrockGuardrailVersion.Version
+    Export:
+      Name: !Sub ${AWS::StackName}-BedrockGuardrailVersion
